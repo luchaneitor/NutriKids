@@ -8,6 +8,7 @@ const nf=new Intl.NumberFormat('es-MX');
 const fmt=v=>nf.format(Number.isFinite(v)?v:0);
 const value=v=>Number.isFinite(v)?v:0;
 let session=null, payload=null, loading=false, generation=0, expiryTimer;
+let googleClient=null, signInPending=false, googleLoadFailed=false;
 const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas'};
 const worlds=['Huerto de aventuras','Campos de cereales','Granja de Sandy'];
 const reasons={dificultad:'Retos muy difíciles',errores:'Fallas de la app',interes:'Más juegos y actividades',tiempo:'Falta de tiempo',privacidad:'Privacidad',otro:'Otro motivo'};
@@ -26,32 +27,59 @@ async function read(path,token){
  return Object.fromEntries(Object.entries(d.fields||{}).map(([k,v])=>[k,decode(v)]));
 }
 function setStatus(msg,kind=''){ $('status').textContent=msg;$('status').className='status '+kind }
+function loginButtons(busy=false){
+ signInPending=busy;
+ $('login-button').disabled=busy;$('login-button').textContent=busy?'Verificando…':'Iniciar sesión →';
+ $('google-login').disabled=busy||!googleClient;
+ $('google-label').textContent=busy?'Verificando…':googleClient?'Continuar con Google':googleLoadFailed?'Google no disponible':'Cargando acceso con Google…';
+}
 function logout(message=''){
- ++generation;clearTimeout(expiryTimer);session=null;payload=null;loading=false;
+ const g=++generation;clearTimeout(expiryTimer);session=null;payload=null;loading=false;
  $('app').hidden=true;$('access').hidden=false;$('password').value='';$('login-error').textContent=message;
- $('login-button').disabled=false;$('login-button').textContent='Iniciar sesión →';
+ loginButtons(!!googleClient);
+ if(googleClient)googleClient.googleLogout().catch(()=>{}).finally(()=>{if(g===generation)loginButtons(false)});
  for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments']) $(id).replaceChildren();
 }
 $('logout').addEventListener('click',()=>logout());
 $('toggle-password').addEventListener('click',()=>{
  const visible=$('password').type==='password';$('password').type=visible?'text':'password';$('toggle-password').textContent=visible?'Ocultar':'Ver';$('toggle-password').setAttribute('aria-pressed',String(visible));$('toggle-password').setAttribute('aria-label',visible?'Ocultar contraseña':'Mostrar contraseña');
 });
+async function enterAuthorized(auth,g){
+ const admin=await read('administradores/'+encodeURIComponent(auth.localId),auth.idToken);
+ if(admin.activo!==true)throw new Error('denied');
+ if(g!==generation)return;
+ session={token:auth.idToken,uid:auth.localId};$('access').hidden=true;$('app').hidden=false;
+ expiryTimer=setTimeout(()=>logout('La sesión expiró. Vuelve a iniciar sesión.'),Math.max(1000,Number(auth.expiresIn||3600)*1000-10000));
+ show('inicio');await refresh();
+}
+function loginError(e){
+ if(e.message==='login')return 'No se pudo iniciar sesión. Verifica tu correo y contraseña.';
+ if(e.message==='denied'||e.status===403||e.status===404)return 'Acceso restringido. La cuenta debe tener correo verificado y autorización administrativa.';
+ if(e.code==='auth/unauthorized-domain')return 'El dominio del panel todavía no está autorizado en Firebase Authentication. Agrega luchaneitor.github.io en Dominios autorizados.';
+ if(e.code==='auth/popup-blocked')return 'El navegador bloqueó la ventana de Google. Permite las ventanas emergentes e inténtalo de nuevo.';
+ if(e.code==='auth/popup-closed-by-user'||e.code==='auth/cancelled-popup-request')return 'Se canceló el acceso con Google. Puedes intentarlo nuevamente.';
+ if(e.code==='auth/operation-not-allowed')return 'El proveedor Google no está habilitado en Firebase Authentication.';
+ if(e.code==='auth/account-exists-with-different-credential')return 'Esta cuenta utiliza otro método de acceso en Firebase. Utiliza su método original.';
+ return 'No se pudo validar el acceso. Comprueba la conexión e inténtalo de nuevo.';
+}
 $('login').addEventListener('submit',async ev=>{
- ev.preventDefault();const g=++generation;
- $('login-button').disabled=true;$('login-button').textContent='Verificando…';$('login-error').textContent='';
+ ev.preventDefault();if(signInPending)return;const g=++generation;loginButtons(true);$('login-error').textContent='';
  try{
   const response=await fetch('https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key='+key,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email:$('email').value.trim(),password:$('password').value,returnSecureToken:true})});
   $('password').value='';
   if(!response.ok)throw new Error('login');
-  const auth=await response.json();
-  const admin=await read('administradores/'+encodeURIComponent(auth.localId),auth.idToken);
-  if(admin.activo!==true)throw new Error('denied');
-  if(g!==generation)return;
-  session={token:auth.idToken,uid:auth.localId}; $('access').hidden=true;$('app').hidden=false;
-  expiryTimer=setTimeout(()=>logout('La sesión expiró. Vuelve a iniciar sesión.'),Math.max(1000,Number(auth.expiresIn||3600)*1000-10000));
-  show('inicio');await refresh();
- }catch(e){if(g===generation)logout(e.message==='login'?'No se pudo iniciar sesión. Verifica tu correo y contraseña.':e.message==='denied'||e.status===403||e.status===404?'Acceso restringido. La cuenta debe tener correo verificado y autorización administrativa.':'No se pudo validar el acceso. Comprueba la conexión e inténtalo de nuevo.')}
+  await enterAuthorized(await response.json(),g);
+ }catch(e){if(g===generation)logout(loginError(e))}
 });
+$('google-login').addEventListener('click',async()=>{
+ if(signInPending||!googleClient)return;
+ const g=++generation;loginButtons(true);$('login-error').textContent='';
+ try{await enterAuthorized(await googleClient.googleLogin(),g)}
+ catch(e){if(g===generation)logout(loginError(e))}
+});
+// Preload SDK before the user clicks, so the pop-up is initiated by a real gesture.
+import('./google-auth.js?v=2').then(m=>{googleClient=m;if(!signInPending)loginButtons(false)})
+ .catch(()=>{googleLoadFailed=true;if(!signInPending)loginButtons(false)});
 async function refresh(){
  if(!session||loading)return;
  const g=generation,token=session.token;loading=true;$('refresh').disabled=true;$('export').disabled=true;

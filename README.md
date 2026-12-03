@@ -23,7 +23,8 @@ Haz un respaldo de las reglas publicadas. Si sigues usando exactamente las del p
 
 ### 2.2 Autorizar tu cuenta adulta
 
-- En Authentication > Users encuentra o crea una cuenta **adulta**, dedicada al panel, con correo/contraseña. Verifica su correo mediante Firebase; si la cuenta de Google ya tiene contraseña vinculada y correo verificado, también sirve. No hace falta registrar un perfil infantil.
+- En Authentication > Users encuentra una cuenta **adulta** con Google (o con correo/contraseña verificado). Usa el mismo UID de Firebase que ya tiene esa cuenta. No necesitas una contraseña si accedes con Google ni hace falta registrar un perfil infantil.
+- En Authentication > Settings > Authorized domains, agrega `luchaneitor.github.io` (sin https:// ni /NutriKids). En Sign-in method confirma que Google esté habilitado. Después, utiliza **Continuar con Google**.
 - Copia su UID (no el correo).
 - En Firestore > Datos, crea colección **administradores** y documento cuyo ID sea exactamente ese UID.
 - Campo **activo** de tipo booleano con valor **true**.
