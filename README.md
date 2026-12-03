@@ -31,34 +31,38 @@ Haz un respaldo de las reglas publicadas. Si sigues usando exactamente las del p
 - Para revocar el acceso, cambia activo a false o elimina el documento desde la consola. Nadie puede otorgarse permisos desde la web.
 - No compartas tu contraseña.
 
-## 3. Generar y actualizar estadísticas, sin VS Code ni claves privadas
+## 3. Automatizar las estadísticas (una sola vez)
 
-GitHub Pages solo ejecuta archivos estáticos. Para respetar la privacidad de los menores, la web no descarga documentos de perfiles ni partidas. Una operación autorizada en Google Cloud Shell lee los documentos de Firebase y escribe exclusivamente estadísticas agregadas en `panel_estadisticas/actual`. No modifica los registros originales. Si hay coste de lectura, depende del plan de Firestore; ejecutar solo cuando necesites un reporte.
+GitHub Actions genera una instantánea agregada cada 30 minutos (minutos 13 y 43, en UTC; el horario puede retrasarse). El panel consulta el agregado automáticamente cada minuto mientras esté visible y la sesión siga abierta. No es una transmisión en tiempo real. El botón Actualizar relee la última instantánea.
 
-1. Abre https://shell.cloud.google.com/ con la cuenta propietaria del proyecto o una cuenta IAM con permisos de lectura y escritura de Firestore.
-2. En la terminal del navegador:
-   ```bash
-   git clone https://github.com/luchaneitor/NutriKids.git nutrikids-panel
-   cd nutrikids-panel
-   gcloud config set project nutrikids-e03b8
-   python3 tools/actualizar_panel.py
-   ```
-   Si ya clonaste el repositorio, usa `cd ~/nutrikids-panel && git pull` en lugar de clonar otra vez.
-3. Cuando termine, entra al panel con tu cuenta autorizada y pulsa Actualizar.
+### Activación segura
 
-Para actualizar en otra ocasión:
+Abre https://shell.cloud.google.com/ con la cuenta propietaria de NutriKids. Ejecuta una vez:
+
 ```bash
-cd ~/nutrikids-panel
-git pull
+cd ~ && (test -d nutrikids-panel/.git || git clone https://github.com/luchaneitor/NutriKids.git nutrikids-panel) && cd nutrikids-panel && git pull --ff-only && bash tools/configurar_automatizacion.sh
+```
+
+El script crea una cuenta de servicio dedicada y configura Workload Identity Federation, limitada a este repositorio, propietario, rama main y workflow de GitHub. No usa claves privadas, no habilita facturación y no modifica las reglas. El rol IAM específico permite leer, crear y actualizar documentos, sin borrarlos; IAM no limita ese rol a una colección. El código solo escribe `panel_estadisticas/actual`; protege main y no autorices colaboradores no confiables en ese repositorio. La primera instantánea se genera al final con la sesión autorizada de Cloud Shell. Los permisos federados pueden tardar varios minutos en propagarse. Puedes consultar la ejecución o iniciarla desde https://github.com/luchaneitor/NutriKids/actions/workflows/actualizar-panel.yml.
+
+Las ejecuciones programadas en repositorios públicos pueden desactivarse tras 60 días sin actividad del repositorio; se reactivan desde Actions. Cada ejecución automática limita las lecturas estimadas a 500 documentos/consultas vacías; si supera el límite deja intacta la última instantánea completa. Esto no garantiza ausencia de costes: revisa uso de Firestore y ajusta frecuencia o presupuesto si crece la app. Los runners estándar son gratuitos en repositorios públicos. No requiere Functions ni Blaze para esta solución.
+
+### Revisión privada de sugerencias y reportes manuales
+
+En Cloud Shell, desde el repositorio actualizado:
+
+```bash
+cd ~/nutrikids-panel && git pull --ff-only
 python3 tools/actualizar_panel.py
 ```
-Este método usa la sesión de Google Cloud y **no genera ni descarga claves de servicio**. No copia correos, apodos, identificadores, resultados individuales, respuestas libres de alimentos ni textos crudos al panel. Si quieres revisar el buzón en privado y publicar síntesis manualmente revisadas y sin datos personales:
+
+Para revisar mensajes en privado y reemplazar las síntesis publicadas:
 ```bash
 python3 tools/actualizar_panel.py --revisar-sugerencias
 ```
-El script muestra el mensaje original únicamente en la terminal autorizada. Escribe una síntesis sin datos identificables o pulsa Enter para omitir. No pegues mensajes originales que puedan contener datos personales. Cada actualización reemplaza las síntesis previas (sin la opción de revisión se omiten todas). Los motivos de despedida siempre se cuentan.
+No publiques datos personales. Las actualizaciones normales y automáticas conservan las síntesis revisadas; para retirarlas ejecuta `python3 tools/actualizar_panel.py --limpiar-resumenes`. Los motivos de despedida siempre se cuentan.
 
-**Nota:** El panel muestra la fecha de la última instantánea; no es tiempo real ni se actualiza automáticamente al abrirlo. El botón Actualizar vuelve a leer la instantánea ya generada. No requiere plan Blaze ni Functions. Lee los documentos actuales y excluye cuentas sin consentimiento/pendientes de eliminación; futuras instantáneas dejan de incluir sus resultados al desaparecer el perfil. Los agregados anteriores no desaparecen hasta regenerarlos; hazlo cuando elimines registros. Los conteos de perfil son documentos de Firestore, no total de cuentas Authentication. Estrellas y puntos usan el progreso por dispositivo; partidas se contabilizan una vez por documento. Se excluyen resultados antiguos fuera de la estructura del parche 02.1.
+La web no descarga documentos individuales. El script no copia correos, apodos, UID, textos libres de alimentos ni mensajes crudos al panel. Excluye perfiles sin consentimiento o pendientes de eliminación; posteriores instantáneas excluyen resultados de perfiles eliminados. Las estadísticas no son el total de cuentas de Authentication. Estrellas y puntos usan progreso por dispositivo y partidas se contabilizan una vez por documento; se excluyen formatos antiguos fuera de la estructura 02.1.
 
 ## 4. Publicar la APK oficial
 

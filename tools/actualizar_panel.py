@@ -3,13 +3,19 @@
 No escribe perfiles ni resultados; nunca copia datos de identificación al panel.
 Sin dependencias de terceros.
 """
-import argparse, collections, datetime, json, subprocess, urllib.request, urllib.parse, urllib.error, sys
+import argparse, collections, datetime, json, os, subprocess, urllib.request, urllib.parse, urllib.error, sys
 
 PROJECT = 'nutrikids-e03b8'
 ROOT = f'https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents'
 REASONS = ('dificultad','errores','interes','tiempo','privacidad','otro')
 CATEGORIES = ('Frutas','Verduras','Cereales','Leguminosas','Alimentos de origen animal','Dulces y botanas','Platillos mixtos','Frutas y verduras','Leguminosas y alimentos de origen animal','Sin identificar')
 DISPLAY_LEVELS = 9
+AUTO = os.environ.get('GITHUB_ACTIONS') == 'true'
+PROFILE_FIELDS = ('consentimiento_declarado','eliminacion_pendiente','edad','grado','categoria_elegida')
+PROGRESS_FIELDS = ('uid','esquema','puntos','resumen')
+MATCH_FIELDS = ('uid','version','nivel','mundo','ganado','aciertos','errores','segundos','puntos','fecha_unix')
+FEEDBACK_FIELDS = ('tipo', *REASONS)
+class ReadBudgetExceeded(Exception): pass
 
 def decode(v):
     if 'mapValue' in v: return {k:decode(x) for k,x in v['mapValue'].get('fields',{}).items()}
@@ -31,19 +37,30 @@ def num(v, limit=10**9): return max(0,min(v,limit)) if type(v) is int else 0
 def docid(doc): return doc['name'].rsplit('/',1)[-1]
 class Firestore:
     def __init__(self):
-        self.token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True).strip()
+        self.token=os.environ.get('NUTRIKIDS_ACCESS_TOKEN','').strip()
+        if not self.token:
+            if AUTO: raise RuntimeError('No se recibió el token de GitHub Actions.')
+            self.token=subprocess.check_output(['gcloud','auth','print-access-token'],text=True).strip()
+        self.remaining=500 if AUTO else None
     def request(self,url,method='GET',data=None):
         req=urllib.request.Request(url,data=json.dumps(data).encode() if data is not None else None,headers={'Authorization':'Bearer '+self.token,'Content-Type':'application/json'},method=method)
         with urllib.request.urlopen(req,timeout=90) as r: return json.load(r)
-    def list(self,path):
+    def list(self,path,mask):
         page=''; results=[]
         while True:
-            q=urllib.parse.urlencode({'pageSize':300,**({'pageToken':page} if page else {})})
+            if self.remaining is not None and self.remaining<=0: raise ReadBudgetExceeded()
+            size=min(300,self.remaining) if self.remaining is not None else 300
+            q=urllib.parse.urlencode([('pageSize',size), *([('pageToken',page)] if page else []), *[('mask.fieldPaths',f) for f in mask]])
             result=self.request(ROOT+'/'+path+'?'+q)
-            results.extend(result.get('documents',[])); page=result.get('nextPageToken')
+            docs=result.get('documents',[])
+            if self.remaining is not None: self.remaining-=max(1,len(docs))
+            results.extend(docs); page=result.get('nextPageToken')
             if not page: return results
     def set(self,path,data):
-        return self.request(ROOT+'/'+path,'PATCH',{'fields':{k:encode(v) for k,v in data.items()}})
+        # Actualizar exclusivamente las claves calculadas. Sin revisión manual,
+        # los comentarios ya revisados no se reemplazan ni se leen.
+        q=urllib.parse.urlencode([('updateMask.fieldPaths',k) for k in data])
+        return self.request(ROOT+'/'+path+'?'+q,'PATCH',{'fields':{k:encode(v) for k,v in data.items()}})
 
 def aggregate(profiles, devices, matches, feedback, approved=()):
     eligible={docid(d):fields(d) for d in profiles if fields(d).get('consentimiento_declarado') is True and fields(d).get('eliminacion_pendiente') is not True}
@@ -95,15 +112,19 @@ def aggregate(profiles, devices, matches, feedback, approved=()):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--revisar-sugerencias',action='store_true',help='Revisar mensajes de forma privada y redactar un resumen sin datos personales.')
-    args=parser.parse_args();db=Firestore()
-    print('Leyendo perfiles, progreso, resultados y sugerencias de '+PROJECT+'...')
-    profiles=db.list('usuarios');devices=[];matches=[]
+    parser.add_argument('--limpiar-resumenes',action='store_true',help='Eliminar las síntesis revisadas del panel sin borrar los mensajes originales.')
+    args=parser.parse_args()
+    if args.revisar_sugerencias and args.limpiar_resumenes: parser.error('Usa solo una opción de revisión o limpieza.')
+    if AUTO and (args.revisar_sugerencias or args.limpiar_resumenes): parser.error('Estas opciones solo se permiten en una terminal privada.')
+    db=Firestore()
+    print('Generando estadísticas agregadas...')
+    profiles=db.list('usuarios',PROFILE_FIELDS);devices=[];matches=[]
     for d in profiles:
         uid=docid(d);p=fields(d)
         if p.get('consentimiento_declarado') is not True or p.get('eliminacion_pendiente') is True:continue
-        for x in db.list('progreso/'+segment('p_'+uid)+'/dispositivos'): devices.append((uid,x))
-        for x in db.list('resultados/'+segment('r_'+uid)+'/partidas'): matches.append((uid,x))
-    feedback=db.list('sugerencias');approved=[]
+        for x in db.list('progreso/'+segment('p_'+uid)+'/dispositivos',PROGRESS_FIELDS): devices.append((uid,x))
+        for x in db.list('resultados/'+segment('r_'+uid)+'/partidas',MATCH_FIELDS): matches.append((uid,x))
+    feedback=db.list('sugerencias',(*FEEDBACK_FIELDS,'comentario') if args.revisar_sugerencias else FEEDBACK_FIELDS);approved=[]
     if args.revisar_sugerencias:
         print('Revisión privada: NO pegues nombres, correos, direcciones ni otros datos identificables. Escribe únicamente una síntesis neutral; Enter omite. Se reemplazan las síntesis anteriores.')
         for d in feedback:
@@ -114,12 +135,17 @@ def main():
             if summary and '@' not in summary and 'http' not in summary.lower():approved.append({'tipo':x['tipo'],'texto':summary})
             if len(approved)>=50:break
     payload=aggregate(profiles,devices,matches,feedback,approved)
+    payload['origen']='automatico' if AUTO else 'manual'
+    if not (args.revisar_sugerencias or args.limpiar_resumenes): payload.pop('comentarios_revisados',None)
     print('Protección de privacidad: los mensajes sin revisión no se copian. El panel recibe únicamente estadísticas y síntesis revisadas.')
     db.set('panel_estadisticas/actual',payload)
-    print('¡Panel actualizado! Perfiles autorizados:',payload['perfiles_autorizados'],'Partidas:',payload['totales']['intentos'])
+    if AUTO: print('Instantánea actualizada correctamente. No se imprimen métricas ni datos en los registros públicos.')
+    else: print('¡Panel actualizado! Perfiles autorizados:',payload['perfiles_autorizados'],'Partidas:',payload['totales']['intentos'])
 if __name__=='__main__':
     try: main()
     except urllib.error.HTTPError as e:
         print('Error de Firebase / IAM:',e.code, e.reason,'Verifica el proyecto y permisos en Cloud Shell.',file=sys.stderr);sys.exit(1)
-    except (OSError, subprocess.CalledProcessError) as e:
-        print('No se pudo obtener acceso de Google Cloud. Ejecuta desde Cloud Shell con tu cuenta de Firebase.',file=sys.stderr);sys.exit(1)
+    except ReadBudgetExceeded:
+        print('La actualización automática alcanzó el límite preventivo de lecturas. Se conserva la última instantánea completa. Genera un reporte manual o revisa la frecuencia.',file=sys.stderr);sys.exit(1)
+    except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
+        print('No se pudo obtener acceso de Google Cloud. Verifica la configuración de identidad federada o tu sesión de Cloud Shell.',file=sys.stderr);sys.exit(1)

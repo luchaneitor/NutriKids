@@ -1,0 +1,43 @@
+name: Actualizar estadísticas NutriKids
+
+on:
+  schedule:
+    - cron: '13,43 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: nutrikids-panel-produccion
+  cancel-in-progress: false
+
+jobs:
+  actualizar:
+    # No ejecutar desde forks, ramas de trabajo ni pull requests.
+    if: github.repository_id == '1442267957' && github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Obtener código de main
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Autenticación temporal con Google Cloud
+        id: auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          project_id: nutrikids-e03b8
+          workload_identity_provider: projects/21479686888/locations/global/workloadIdentityPools/nk-panel-gh-v1/providers/github-main
+          service_account: nk-panel-sync@nutrikids-e03b8.iam.gserviceaccount.com
+          token_format: access_token
+          access_token_lifetime: 900s
+          access_token_scopes: https://www.googleapis.com/auth/datastore
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Generar instantánea privada
+        env:
+          NUTRIKIDS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
+          PYTHONUNBUFFERED: '1'
+        run: python3 tools/actualizar_panel.py

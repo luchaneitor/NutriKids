@@ -90,16 +90,18 @@ async function refresh(){
   if(d.schema!==1||!Array.isArray(d.niveles)||!d.totales)throw new Error('schema');
   payload=d;render();
   const date=new Date(d.actualizado);
-  setStatus('Datos sincronizados · '+(Number.isNaN(date.valueOf())?'fecha no disponible':date.toLocaleString('es-MX'))+' · Instantánea, no tiempo real');
+  setStatus('Datos sincronizados · '+(Number.isNaN(date.valueOf())?'fecha no disponible':date.toLocaleString('es-MX'))+' · '+(d.origen==='automatico'?'Actualización automática cada 30 min (aprox.)':'Instantánea manual; actualización automática pendiente'));
   $('export').disabled=false;
  }catch(e){
   if(g!==generation)return;
   payload=null;render();
   if(e.status===401||e.status===403){logout('La sesión no tiene permiso para consultar los datos o ya venció.');return}
-  setStatus(e.status===404?'Todavía no se ha generado la primera instantánea. Ejecuta actualizar_panel.py en Cloud Shell y vuelve a actualizar.':'No se pudieron consultar las estadísticas. Revisa tu conexión o la configuración.','bad');
+  setStatus(e.status===404?'Todavía no hay una instantánea. Espera la primera ejecución de la automatización o completa su configuración.':'No se pudieron consultar las estadísticas. Revisa tu conexión o la configuración.','bad');
  }finally{if(g===generation){loading=false;$('refresh').disabled=false;}}
 }
 $('refresh').addEventListener('click',refresh);
+// Una sola lectura del agregado por minuto con la pestaña visible.
+setInterval(()=>{if(session&&!document.hidden)refresh()},60000);
 function show(page){
  $('heading').textContent=names[page];document.querySelectorAll('.view').forEach(v=>v.hidden=v.id!=='view-'+page);
  document.querySelectorAll('[data-page]').forEach(b=>b.classList.toggle('active',b.dataset.page===page));
