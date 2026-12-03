@@ -1,0 +1,160 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // usuarios: perfil privado por UID; los campos antiguos avance_* se conservan
+    // como respaldo de migración, pero ya no se permiten cambios en ellos.
+    // progreso/p_UID: marcador {uid, esquema}; dispositivos/avance_HEX:
+    // uid, revision, puntos, estrellas, resumen (JSON sin partidas), esquema.
+    // resultados/r_UID: marcador; partidas/ID: intento individual con métricas.
+    function isAuthenticated() { return request.auth != null; }
+    function isOwner(uid) { return isAuthenticated() && request.auth.uid == uid; }
+    function ownsProgress(id) {
+      return isAuthenticated() && id == 'p_' + request.auth.uid;
+    }
+    function ownsResults(id) {
+      return isAuthenticated() && id == 'r_' + request.auth.uid;
+    }
+    function uidUnchanged(data) { return data.uid == request.auth.uid; }
+    function uidNotModified() { return request.resource.data.uid == resource.data.uid; }
+    function boundedInt(v, lo, hi) { return v is int && v >= lo && v <= hi; }
+    function shortText(v, max) { return v is string && v.size() <= max; }
+    function profileKeys() {
+      return ['nombre','apodo','edad','grado','correo','avatar','avatar_configurado',
+        'fecha_registro_unix','registro_pendiente','formulario_completado',
+        'consentimiento_declarado','categoria_elegida','categoria_detectada',
+        'platillo_favorito','alimentos_detectados_texto','eliminacion_pendiente'];
+    }
+    function validProfile(d) {
+      return shortText(d.get('nombre',''), 120)
+        && shortText(d.get('apodo',''), 80)
+        && boundedInt(d.get('edad',0),0,120)
+        && shortText(d.get('grado',''),24)
+        && shortText(d.get('correo',''),254)
+        && shortText(d.get('avatar',''),40)
+        && d.get('avatar_configurado',false) is bool
+        && boundedInt(d.get('fecha_registro_unix',0),0,4102444800)
+        && d.get('registro_pendiente',false) is bool
+        && d.get('formulario_completado',false) is bool
+        && d.get('consentimiento_declarado',false) is bool
+        && shortText(d.get('categoria_elegida',''),80)
+        && shortText(d.get('categoria_detectada',''),80)
+        && shortText(d.get('platillo_favorito',''),200)
+        && shortText(d.get('alimentos_detectados_texto',''),1000)
+        && d.get('eliminacion_pendiente',false) is bool;
+    }
+    function consent() {
+      let p = get(/databases/$(database)/documents/usuarios/$(request.auth.uid));
+      return p.data.get('consentimiento_declarado',false) == true
+        && p.data.get('eliminacion_pendiente',false) == false;
+    }
+    function validMarker(d) {
+      return d.keys().hasAll(['uid','esquema']) && d.keys().hasOnly(['uid','esquema'])
+        && uidUnchanged(d) && d.esquema == '02.1';
+    }
+    function validProgress(d, clave) {
+      let keys = ['uid','revision','puntos','estrellas','resumen','esquema'];
+      return d.keys().hasAll(keys) && d.keys().hasOnly(keys)
+        && uidUnchanged(d) && clave.matches('avance_[a-f0-9]{24}')
+        && boundedInt(d.revision,0,1000000000)
+        && boundedInt(d.puntos,0,1000000000)
+        && boundedInt(d.estrellas,0,30)
+        && shortText(d.resumen,30000) && d.esquema == '02.1';
+    }
+    function validResult(d, id) {
+      let keys = ['uid','dispositivo','nivel','mundo','intento_local','ganado',
+        'puntos','estrellas','aciertos','errores','segundos','fecha_unix','version'];
+      return d.keys().hasAll(keys) && d.keys().hasOnly(keys)
+        && uidUnchanged(d) && d.dispositivo is string
+        && d.dispositivo.matches('avance_[a-f0-9]{24}')
+        && id.matches(d.dispositivo + '_n[0-9]{1,2}_i[0-9]{1,10}')
+        && boundedInt(d.nivel,1,10) && boundedInt(d.mundo,1,3)
+        && boundedInt(d.intento_local,1,1000000000)
+        && d.ganado is bool && boundedInt(d.puntos,0,1000000)
+        && boundedInt(d.estrellas,0,3) && (d.ganado || d.estrellas == 0)
+        && boundedInt(d.aciertos,0,1000000) && boundedInt(d.errores,0,1000000)
+        && boundedInt(d.segundos,0,31536000)
+        && boundedInt(d.fecha_unix,0,4102444800)
+        && d.version in ['02.0','02.1'];
+    }
+    match /usuarios/{uid} {
+      allow get, delete: if isOwner(uid);
+      allow create: if isOwner(uid) && validProfile(request.resource.data)
+        && request.resource.data.keys().hasOnly(profileKeys());
+      allow update: if isOwner(uid) && validProfile(request.resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(profileKeys())
+        && (!resource.data.get('eliminacion_pendiente',false)
+            || request.resource.data == resource.data);
+    }
+    match /progreso/{id} {
+      allow get, delete: if ownsProgress(id);
+      allow create: if ownsProgress(id) && consent() && validMarker(request.resource.data);
+      allow update: if ownsProgress(id) && consent() && validMarker(request.resource.data)
+        && uidNotModified();
+      match /dispositivos/{clave} {
+        // List solo bajo la ruta del propio usuario (también al iniciar desde cero).
+        allow read, delete: if ownsProgress(id);
+        allow create: if ownsProgress(id) && consent()
+          && exists(/databases/$(database)/documents/progreso/$(id))
+          && validProgress(request.resource.data,clave);
+        allow update: if ownsProgress(id) && consent()
+          && exists(/databases/$(database)/documents/progreso/$(id))
+          && validProgress(request.resource.data,clave) && uidNotModified()
+          && request.resource.data.revision >= resource.data.revision;
+      }
+    }
+    match /resultados/{id} {
+      allow get, delete: if ownsResults(id);
+      allow create: if ownsResults(id) && consent() && validMarker(request.resource.data);
+      allow update: if ownsResults(id) && consent() && validMarker(request.resource.data)
+        && uidNotModified();
+      match /partidas/{partida} {
+        allow read, delete: if ownsResults(id);
+        allow create: if ownsResults(id) && consent()
+          && exists(/databases/$(database)/documents/resultados/$(id))
+          && validResult(request.resource.data,partida);
+        // Reintento idempotente: permite exactamente los mismos datos, no alterarlos.
+        allow update: if ownsResults(id) && consent()
+          && exists(/databases/$(database)/documents/resultados/$(id))
+          && validResult(request.resource.data,partida) && uidNotModified()
+          && request.resource.data == resource.data;
+      }
+    }
+    // Buzón voluntario, documentos aleatorios s_HEX, sin identificadores de cuenta.
+    // Solo crear; lectura, actualización y borrado desde el cliente están denegados.
+    function validFeedback(d) {
+      let keys = ['tipo', 'comentario', 'dificultad', 'errores', 'interes',
+        'tiempo', 'privacidad', 'otro'];
+      return d.keys().hasAll(keys) && d.keys().hasOnly(keys)
+        && d.tipo in ['sugerencia', 'despedida']
+        && shortText(d.comentario, 200)
+        && !d.comentario.matches('.*@.*')
+        && d.dificultad is bool && d.errores is bool && d.interes is bool
+        && d.tiempo is bool && d.privacidad is bool && d.otro is bool
+        && (d.comentario.size() > 0 || d.dificultad || d.errores || d.interes
+          || d.tiempo || d.privacidad || d.otro)
+        && (d.tipo == 'despedida' || !(d.dificultad || d.errores || d.interes
+          || d.tiempo || d.privacidad || d.otro));
+    }
+    match /sugerencias/{id} {
+      allow create: if isAuthenticated() && request.auth.token.email_verified == true
+        && consent() && id.matches('s_[a-f0-9]{32}') && validFeedback(request.resource.data);
+    }
+    // Panel administrativo: solo estadísticas agregadas generadas en un entorno
+    // de confianza. No permite consultar perfiles, partidas ni mensajes crudos.
+    function isPanelAdmin() {
+      return isAuthenticated() && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/administradores/$(request.auth.uid))
+        && get(/databases/$(database)/documents/administradores/$(request.auth.uid)).data.activo == true;
+    }
+    match /administradores/{uid} {
+      allow get: if isOwner(uid) && request.auth.token.email_verified == true;
+      // Altas, bajas y cambios solo desde Firebase Console/IAM.
+      allow list, create, update, delete: if false;
+    }
+    match /panel_estadisticas/{doc} {
+      allow get: if doc == 'actual' && isPanelAdmin();
+      allow list, create, update, delete: if false;
+    }
+    // El resto queda denegado por defecto; no se abre acceso a resultados antiguos.
+  }
+}

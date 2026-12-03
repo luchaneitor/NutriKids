@@ -1,0 +1,16 @@
+    // Panel administrativo: solo estadísticas agregadas generadas en un entorno
+    // de confianza. No permite consultar perfiles, partidas ni mensajes crudos.
+    function isPanelAdmin() {
+      return isAuthenticated() && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/administradores/$(request.auth.uid))
+        && get(/databases/$(database)/documents/administradores/$(request.auth.uid)).data.activo == true;
+    }
+    match /administradores/{uid} {
+      allow get: if isOwner(uid) && request.auth.token.email_verified == true;
+      // Altas, bajas y cambios solo desde Firebase Console/IAM.
+      allow list, create, update, delete: if false;
+    }
+    match /panel_estadisticas/{doc} {
+      allow get: if doc == 'actual' && isPanelAdmin();
+      allow list, create, update, delete: if false;
+    }

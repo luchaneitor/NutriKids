@@ -1,0 +1,7 @@
+*.key
+*serviceAccount*.json
+*service-account*.json
+*firebase-adminsdk*.json
+.env*
+__pycache__/
+*.apk
