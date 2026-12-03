@@ -1,0 +1,76 @@
+# NutriKids · Portal web y panel administrativo
+
+Portal público en `docs/` y panel en `docs/admin/`. Preparados para GitHub Pages, sin compilación ni VS Code. El enlace de descarga consulta la APK de la última versión de GitHub Releases. No incluye la APK: publícala cuando esté lista.
+
+## 1. Publicar las páginas
+
+1. Abre https://github.com/luchaneitor/NutriKids/settings/pages
+2. En **Build and deployment > Source**, elige **Deploy from a branch**.
+3. Selecciona **main** y **/docs**, y guarda. Si GitHub pide esperar al primer deploy, consulta Actions.
+4. Una vez publicado:
+   - Portal: https://luchaneitor.github.io/NutriKids/
+   - Panel: https://luchaneitor.github.io/NutriKids/admin/
+
+El panel tiene código públicamente visible, como cualquier página de GitHub Pages; **los datos no son públicos**. La autorización se aplica en Firestore, no mediante una contraseña fija en JavaScript. La clave API pública de Firebase identifica al proyecto; no es una cuenta de servicio ni un secreto de administrador. No publiques credenciales, archivos JSON de cuenta de servicio, contraseñas, APK de depuración ni datos exportados de usuarios.
+
+## 2. Configurar el panel en Firebase (una sola vez)
+
+### 2.1 Reglas de Firestore
+
+Abre https://console.firebase.google.com/project/nutrikids-e03b8/firestore/databases/-default-/rules
+
+Haz un respaldo de las reglas publicadas. Si sigues usando exactamente las del parche 02.2, puedes utilizar `firebase/firestore.rules`, que conserva esas reglas y añade dos rutas. Si las modificaste, copia únicamente `firebase/AGREGAR_REGLAS.txt` **dentro** de `match /databases/{database}/documents { ... }`, antes de su llave de cierre. Requiere las funciones isAuthenticated() e isOwner(uid) del parche 02.2. No abras lectura general en usuarios, resultados, progreso o sugerencias. Publica solo después de verificar las reglas. Los alumnos conservan sus permisos previos.
+
+### 2.2 Autorizar tu cuenta adulta
+
+- En Authentication > Users encuentra o crea una cuenta **adulta**, dedicada al panel, con correo/contraseña. Verifica su correo mediante Firebase; si la cuenta de Google ya tiene contraseña vinculada y correo verificado, también sirve. No hace falta registrar un perfil infantil.
+- Copia su UID (no el correo).
+- En Firestore > Datos, crea colección **administradores** y documento cuyo ID sea exactamente ese UID.
+- Campo **activo** de tipo booleano con valor **true**.
+- Para revocar el acceso, cambia activo a false o elimina el documento desde la consola. Nadie puede otorgarse permisos desde la web.
+- No compartas tu contraseña.
+
+## 3. Generar y actualizar estadísticas, sin VS Code ni claves privadas
+
+GitHub Pages solo ejecuta archivos estáticos. Para respetar la privacidad de los menores, la web no descarga documentos de perfiles ni partidas. Una operación autorizada en Google Cloud Shell lee los documentos de Firebase y escribe exclusivamente estadísticas agregadas en `panel_estadisticas/actual`. No modifica los registros originales. Si hay coste de lectura, depende del plan de Firestore; ejecutar solo cuando necesites un reporte.
+
+1. Abre https://shell.cloud.google.com/ con la cuenta propietaria del proyecto o una cuenta IAM con permisos de lectura y escritura de Firestore.
+2. En la terminal del navegador:
+   ```bash
+   git clone https://github.com/luchaneitor/NutriKids.git nutrikids-panel
+   cd nutrikids-panel
+   gcloud config set project nutrikids-e03b8
+   python3 tools/actualizar_panel.py
+   ```
+   Si ya clonaste el repositorio, usa `cd ~/nutrikids-panel && git pull` en lugar de clonar otra vez.
+3. Cuando termine, entra al panel con tu cuenta autorizada y pulsa Actualizar.
+
+Para actualizar en otra ocasión:
+```bash
+cd ~/nutrikids-panel
+git pull
+python3 tools/actualizar_panel.py
+```
+Este método usa la sesión de Google Cloud y **no genera ni descarga claves de servicio**. No copia correos, apodos, identificadores, resultados individuales, respuestas libres de alimentos ni textos crudos al panel. Si quieres revisar el buzón en privado y publicar síntesis manualmente revisadas y sin datos personales:
+```bash
+python3 tools/actualizar_panel.py --revisar-sugerencias
+```
+El script muestra el mensaje original únicamente en la terminal autorizada. Escribe una síntesis sin datos identificables o pulsa Enter para omitir. No pegues mensajes originales que puedan contener datos personales. Cada actualización reemplaza las síntesis previas (sin la opción de revisión se omiten todas). Los motivos de despedida siempre se cuentan.
+
+**Nota:** El panel muestra la fecha de la última instantánea; no es tiempo real ni se actualiza automáticamente al abrirlo. El botón Actualizar vuelve a leer la instantánea ya generada. No requiere plan Blaze ni Functions. Lee los documentos actuales y excluye cuentas sin consentimiento/pendientes de eliminación; futuras instantáneas dejan de incluir sus resultados al desaparecer el perfil. Los agregados anteriores no desaparecen hasta regenerarlos; hazlo cuando elimines registros. Los conteos de perfil son documentos de Firestore, no total de cuentas Authentication. Estrellas y puntos usan el progreso por dispositivo; partidas se contabilizan una vez por documento. Se excluyen resultados antiguos fuera de la estructura del parche 02.1.
+
+## 4. Publicar la APK oficial
+
+En https://github.com/luchaneitor/NutriKids/releases/new crea un Release con una etiqueta de versión, adjunta solamente la APK final firmada y publícalo como versión estable. El sitio detecta el primer recurso `.apk` de la última versión publicada; adjunta una sola APK por versión. Hasta entonces la descarga aparece deshabilitada. Si el nombre cambia no hace falta editar los archivos. La página de privacidad es un resumen de funcionamiento, no sustituye un aviso institucional completo.
+
+## 5. Pruebas antes de compartir
+
+- Visita el sitio, revisa tamaño móvil y escritorio, enlaces y mapas.
+- Sin login: la página pública funciona; el panel no muestra información.
+- Una cuenta normal/verificada NO puede leer `panel_estadisticas/actual` ni crear `administradores/{uid}`.
+- Tu cuenta verificada autorizada sí puede leer el agregado y exportar CSV; no puede leer perfiles ajenos desde la web ni escribir los agregados con credenciales de cliente.
+- Revoca activo y comprueba que ya no se puede actualizar. Restaura activo desde consola si procede.
+- Genera la primera instantánea y compara sus conteos con las cuentas de prueba.
+- Repite pruebas de login, perfil, progreso, sugerencias y borrado en la APK. El cambio de reglas no debería modificar el comportamiento existente.
+
+Las reglas son un prototipo de extensión de las reglas 02.2, diseñado para conservar el aislamiento de cada alumno y permitir solo lectura agregada a administradores verificados. Revisa y verifica las reglas antes de compartir ampliamente la app. No se ha ejecutado contra el proyecto Firebase real ni desplegado aquí.
