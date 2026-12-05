@@ -9,7 +9,7 @@ const fmt=v=>nf.format(Number.isFinite(v)?v:0);
 const value=v=>Number.isFinite(v)?v:0;
 let session=null, payload=null, loading=false, generation=0, expiryTimer;
 let googleClient=null, signInPending=false, googleLoadFailed=false;
-const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas'};
+const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas',evaluacion:'Evaluación del aprendizaje'};
 const worlds=['Huerto de aventuras','Campos de cereales','Granja de Sandy'];
 const reasons={dificultad:'Retos muy difíciles',errores:'Fallas de la app',interes:'Más juegos y actividades',tiempo:'Falta de tiempo',privacidad:'Privacidad',otro:'Otro motivo'};
 const node=(tag,cls,txt)=>{let el=document.createElement(tag);if(cls)el.className=cls;if(txt!==undefined)el.textContent=txt;return el};
@@ -38,7 +38,7 @@ function logout(message=''){
  $('app').hidden=true;$('access').hidden=false;$('password').value='';$('login-error').textContent=message;
  loginButtons(!!googleClient);
  if(googleClient)googleClient.googleLogout().catch(()=>{}).finally(()=>{if(g===generation)loginButtons(false)});
- for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments']) $(id).replaceChildren();
+ for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments','eval-kpis','eval-bars','eval-change','eval-groups','eval-items','eval-ages','eval-grades','eval-note']) $(id).replaceChildren();
 }
 $('logout').addEventListener('click',()=>logout());
 $('toggle-password').addEventListener('click',()=>{
@@ -130,7 +130,31 @@ function levels(){
  bars('win-bars',rows.map(n=>['Nivel '+n.nivel,n.intentos?Math.round(n.victorias/n.intentos*100):0]),{percent:true});
 }
 $('world-filter').addEventListener('change',levels);
+function evalTable(id,rows,emptyMsg){
+ const body=$(id);body.replaceChildren();
+ if(!rows?.length){const tr=node('tr'),td=node('td','empty',emptyMsg);td.colSpan=5;tr.append(td);body.append(tr);return}
+ for(const r of rows){const tr=node('tr');[r.tema,fmt(r.n),fmt(r.inicial)+'%',fmt(r.final)+'%',(r.cambio_pp>0?'+':'')+fmt(r.cambio_pp)].forEach((v,i)=>tr.append(node('td',i?'num':'',v)));body.append(tr)}
+}
+function renderEvaluation(){
+ const e=payload?.evaluacion, ready=e?.version===1&&e.estado==='listo';
+ $('eval-note').textContent=!ready?'Aún no hay una instantánea de evaluación configurada. Revisa la configuración privada y ejecuta la sincronización.':e.oficial?'Cohorte marcada como oficial por el administrador. Verifica el protocolo antes de interpretar.':'Modo de prueba: estos resultados no deben usarse como evidencia oficial.';
+ const v=k=>ready?fmt(e[k]):null, pct=k=>ready&&e.n>0?fmt(e[k])+'%':null;
+ kpis('eval-kpis',[['Participantes autorizados',v('autorizados')],['Iniciales válidas',v('iniciales')],['Pares completos',v('finales')],['Inicial sin final',v('pendientes')],['Promedio inicial',pct('inicial'),'Solo pares completos'],['Promedio final',pct('final'),'Solo pares completos'],['Cambio medio',ready&&e.n>0?(e.cambio_pp>0?'+':'')+fmt(e.cambio_pp)+' pp':null],['Registros inconsistentes',v('inconsistentes'),'Excluidos de la comparación'],['Perfiles de prueba excluidos',v('excluidos')]]);
+ if(ready&&e.n>0){
+  if(e.inicial===0&&e.final===0)$('eval-bars').replaceChildren(node('p','','Inicial: 0% · Final: 0%'));
+  else bars('eval-bars',[['Inicial',e.inicial],['Final',e.final]],{percent:true,colors:['gold','']});
+  bars('eval-change',[['Mejoraron',e.mejoraron],['Sin cambio',e.igual],['Disminuyeron',e.disminuyeron]],{colors:['','gold','red']});
+ }else{empty('eval-bars','Sin pares completos');empty('eval-change','Sin pares completos')}
+ for(const [id,k] of [['eval-groups','grupos'],['eval-items','preguntas'],['eval-ages','edades'],['eval-grades','grados']])evalTable(id,ready?e[k]:[],k==='edades'||k==='grados'?'Sin datos suficientes para un desglose seguro.':'Sin pares completos.');
+}
+function appendEvaluationCSV(rows,e){
+ if(e?.version!==1||e.estado!=='listo')return;
+ rows.push(['Evaluación','Modo',e.oficial?'Cohorte oficial declarada':'Prueba','Instrumento v1']);
+ for(const k of ['autorizados','iniciales','finales','pendientes','inconsistentes','excluidos','inicial','final','cambio_pp','mejoraron','igual','disminuyeron'])rows.push(['Evaluación',k,e[k]??'','Comparación solo de pares válidos para promedios']);
+ for(const [section,key] of [['Grupo','grupos'],['Pregunta','preguntas'],['Edad','edades'],['Grado','grados']])for(const r of e[key]||[])for(const k of ['n','inicial','final','cambio_pp'])rows.push(['Evaluación / '+section,r.tema+' / '+k,r[k],'']);
+}
 function render(){
+ renderEvaluation();
  const d=payload,t=d?.totales||{};
  kpis('kpis',[
  ['Perfiles autorizados',d?fmt(d.perfiles_autorizados):null,'Consentimiento declarado','◎'],
@@ -157,5 +181,6 @@ $('export').addEventListener('click',()=>{
  for(const [k,v] of Object.entries(d.totales||{}))rows.push(['Totales',k,v,'']);
  for(const [n,items] of [['Edad',d.edad],['Grado',d.grado],['Categoría',d.categorias],['Buzón',d.sugerencias],['Despedidas',d.motivos]])for(const [k,v] of Object.entries(items||{}))rows.push([n,k,v,'']);
  for(const n of d.niveles)for(const k of ['intentos','victorias','derrotas','aciertos','errores','segundos','puntos','jugadores','completaron'])rows.push(['Nivel '+n.nivel,k,n[k],'Mundo '+n.mundo]);
+ appendEvaluationCSV(rows,d.evaluacion);
  const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=node('a');a.href=url;a.download='NutriKids_estadisticas.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
