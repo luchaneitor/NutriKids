@@ -5,13 +5,15 @@ Sin dependencias de terceros.
 """
 import argparse, collections, datetime, json, os, subprocess, urllib.request, urllib.parse, urllib.error, sys
 
+from evaluaciones import FIELDS as EVAL_FIELDS, aggregate_evaluations
+
 PROJECT = 'nutrikids-e03b8'
 ROOT = f'https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents'
 REASONS = ('dificultad','errores','interes','tiempo','privacidad','otro')
 CATEGORIES = ('Frutas','Verduras','Cereales','Leguminosas','Alimentos de origen animal','Dulces y botanas','Platillos mixtos','Frutas y verduras','Leguminosas y alimentos de origen animal','Sin identificar')
 DISPLAY_LEVELS = 9
 AUTO = os.environ.get('GITHUB_ACTIONS') == 'true'
-PROFILE_FIELDS = ('consentimiento_declarado','eliminacion_pendiente','edad','grado','categoria_elegida')
+PROFILE_FIELDS = ('consentimiento_declarado','eliminacion_pendiente','edad','grado','categoria_elegida', *EVAL_FIELDS)
 PROGRESS_FIELDS = ('uid','esquema','puntos','resumen')
 MATCH_FIELDS = ('uid','version','nivel','mundo','ganado','aciertos','errores','segundos','puntos','fecha_unix')
 FEEDBACK_FIELDS = ('tipo', *REASONS)
@@ -62,7 +64,7 @@ class Firestore:
         q=urllib.parse.urlencode([('updateMask.fieldPaths',k) for k in data])
         return self.request(ROOT+'/'+path+'?'+q,'PATCH',{'fields':{k:encode(v) for k,v in data.items()}})
 
-def aggregate(profiles, devices, matches, feedback, approved=()):
+def aggregate(profiles, devices, matches, feedback, approved=(), eval_config=None):
     eligible={docid(d):fields(d) for d in profiles if fields(d).get('consentimiento_declarado') is True and fields(d).get('eliminacion_pendiente') is not True}
     age=collections.Counter(); grade=collections.Counter(); category=collections.Counter()
     for p in eligible.values():
@@ -107,7 +109,7 @@ def aggregate(profiles, devices, matches, feedback, approved=()):
             for k in REASONS:reasons[k]+=x.get(k) is True
     totals={k:sum(p[k] for p in per) for k in ('intentos','victorias','derrotas','aciertos','errores','segundos','puntos')}
     # Single snapshot; no UID, dispostivo id, apodo, platillo libre, email, exact dates of individual games.
-    return {'schema':1,'actualizado':datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),'perfiles':len(profiles),'perfiles_autorizados':len(eligible),'jugadores':len(active),'dispositivos':devices_seen,'estrellas':sum(sum(x['stars'].values()) for x in user_stats.values()),'puntos_progreso':sum(x['points'] for x in user_stats.values()),'niveles':per,'totales':totals,'edad':dict(age),'grado':dict(grade),'categorias':dict(category),'actividad':[{'dia':k,'partidas':days[k]} for k in sorted(days)[-90:]],'sugerencias':types,'motivos':reasons,'comentarios_revisados':list(approved)[:50]}
+    return {'schema':1,'evaluacion':aggregate_evaluations(eligible,eval_config or {}),'actualizado':datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),'perfiles':len(profiles),'perfiles_autorizados':len(eligible),'jugadores':len(active),'dispositivos':devices_seen,'estrellas':sum(sum(x['stars'].values()) for x in user_stats.values()),'puntos_progreso':sum(x['points'] for x in user_stats.values()),'niveles':per,'totales':totals,'edad':dict(age),'grado':dict(grade),'categorias':dict(category),'actividad':[{'dia':k,'partidas':days[k]} for k in sorted(days)[-90:]],'sugerencias':types,'motivos':reasons,'comentarios_revisados':list(approved)[:50]}
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
@@ -134,7 +136,9 @@ def main():
             summary=input('Síntesis segura (máx. 200 caracteres): ').strip()[:200]
             if summary and '@' not in summary and 'http' not in summary.lower():approved.append({'tipo':x['tipo'],'texto':summary})
             if len(approved)>=50:break
-    payload=aggregate(profiles,devices,matches,feedback,approved)
+    configs=db.list('panel_configuracion',('clave','excluir_uids','oficial'))
+    eval_config=next((fields(d) for d in configs if docid(d)=='evaluacion_v1'),{})
+    payload=aggregate(profiles,devices,matches,feedback,approved,eval_config)
     payload['origen']='automatico' if AUTO else 'manual'
     if not (args.revisar_sugerencias or args.limpiar_resumenes): payload.pop('comentarios_revisados',None)
     print('Protección de privacidad: los mensajes sin revisión no se copian. El panel recibe únicamente estadísticas y síntesis revisadas.')
