@@ -9,7 +9,7 @@ const fmt=v=>nf.format(Number.isFinite(v)?v:0);
 const value=v=>Number.isFinite(v)?v:0;
 let session=null, payload=null, loading=false, generation=0, expiryTimer;
 let googleClient=null, signInPending=false, googleLoadFailed=false;
-const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas',evaluacion:'Evaluación del aprendizaje'};
+const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas',evaluacion:'Evaluación del aprendizaje',aprendizaje:'Aprendizaje por grado',alumnos:'Alumnos anónimos',logros:'Logros e insignias'};
 const worlds=['Huerto de aventuras','Campos de cereales','Granja de Sandy'];
 const reasons={dificultad:'Retos muy difíciles',errores:'Fallas de la app',interes:'Más juegos y actividades',tiempo:'Falta de tiempo',privacidad:'Privacidad',otro:'Otro motivo'};
 const node=(tag,cls,txt)=>{let el=document.createElement(tag);if(cls)el.className=cls;if(txt!==undefined)el.textContent=txt;return el};
@@ -38,7 +38,7 @@ function logout(message=''){
  $('app').hidden=true;$('access').hidden=false;$('password').value='';$('login-error').textContent=message;
  loginButtons(!!googleClient);
  if(googleClient)googleClient.googleLogout().catch(()=>{}).finally(()=>{if(g===generation)loginButtons(false)});
- for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments','eval-kpis','eval-bars','eval-change','eval-groups','eval-items','eval-ages','eval-grades','eval-note']) $(id).replaceChildren();
+ for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments','eval-kpis','eval-bars','eval-change','eval-groups','eval-items','eval-ages','eval-grades','eval-note',...schoolIds]) $(id).replaceChildren();
 }
 $('logout').addEventListener('click',()=>logout());
 $('toggle-password').addEventListener('click',()=>{
@@ -154,7 +154,7 @@ function appendEvaluationCSV(rows,e){
  for(const [section,key] of [['Grupo','grupos'],['Pregunta','preguntas'],['Edad','edades'],['Grado','grados']])for(const r of e[key]||[])for(const k of ['n','inicial','final','cambio_pp'])rows.push(['Evaluación / '+section,r.tema+' / '+k,r[k],'']);
 }
 function render(){
- renderEvaluation();
+ renderEvaluation();renderSchool();
  const d=payload,t=d?.totales||{};
  kpis('kpis',[
  ['Perfiles autorizados',d?fmt(d.perfiles_autorizados):null,'Consentimiento declarado','◎'],
@@ -181,6 +181,69 @@ $('export').addEventListener('click',()=>{
  for(const [k,v] of Object.entries(d.totales||{}))rows.push(['Totales',k,v,'']);
  for(const [n,items] of [['Edad',d.edad],['Grado',d.grado],['Categoría',d.categorias],['Buzón',d.sugerencias],['Despedidas',d.motivos]])for(const [k,v] of Object.entries(items||{}))rows.push([n,k,v,'']);
  for(const n of d.niveles)for(const k of ['intentos','victorias','derrotas','aciertos','errores','segundos','puntos','jugadores','completaron'])rows.push(['Nivel '+n.nivel,k,n[k],'Mundo '+n.mundo]);
- appendEvaluationCSV(rows,d.evaluacion);
+ appendEvaluationCSV(rows,d.evaluacion);appendSchoolCSV(rows,schoolData());
  const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=node('a');a.href=url;a.download='NutriKids_estadisticas.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
+const schoolOptions=[['general','Todos los grados'],['s:1-2','Sección · 1° y 2°'],['g:1','1° de primaria'],['g:2','2° de primaria'],['s:3-4','Sección · 3° y 4°'],['g:3','3° de primaria'],['g:4','4° de primaria'],['s:5-6','Sección · 5° y 6°'],['g:5','5° de primaria'],['g:6','6° de primaria'],['g:Sin especificar','Grado sin especificar']];
+const schoolIds=['school-kpis','school-eval','school-levels','school-compare','school-note','school-eval-note','student-table','student-note','achievement-note','achievement-kpis','achievement-list','achievement-compare'];
+const schoolData=()=>payload?.educacion?.version===1?payload.educacion:null;
+const schoolLabel=k=>schoolOptions.find(([v])=>v===k)?.[1]||k;
+function schoolGroup(ed,k){return !ed?null:k==='general'?ed.general:k.startsWith('s:')?ed.secciones?.[k.slice(2)]:ed.grados?.[k.slice(2)]}
+function studentInScope(r,k){return k==='general'||(k.startsWith('g:')?r.grado===k.slice(2):k.slice(2).split('-').includes(r.grado))}
+const accuracy=t=>t.aciertos+t.errores?fmt(Math.round(t.aciertos/(t.aciertos+t.errores)*1000)/10)+'%':'—';
+const average=(a,b)=>b?fmt(Math.round(a/b*10)/10):'—';
+const evalVal=(e,k)=>e?.estado==='listo'&&e.n>0?fmt(e[k])+(k==='cambio_pp'?' pp':'%'):'—';
+function tableEmpty(id,n,msg){const tr=node('tr'),td=node('td','empty',msg);td.colSpan=n;tr.append(td);$(id).replaceChildren(tr)}
+function schoolRow(vals,kind=''){const tr=node('tr',kind);for(const [i,v] of vals.entries())tr.append(v instanceof Node?v:node('td',i?'num':'',v));return tr}
+for(const id of ['school-scope','student-scope','achievement-scope']){
+ const select=$(id);for(const [v,l] of schoolOptions){const opt=node('option','',l);opt.value=v;select.append(opt)}
+ select.addEventListener('change',renderSchool);
+}
+function renderSchool(){
+ const ed=schoolData(),school=schoolGroup(ed,$('school-scope').value),ach=schoolGroup(ed,$('achievement-scope').value);
+ const note='Todavía no hay una instantánea con el desglose escolar. Espera la próxima actualización de Firebase.';
+ $('school-note').textContent=school?schoolLabel($('school-scope').value)+' · '+fmt(school.perfiles)+' alumnos autorizados.':note;
+ $('achievement-note').textContent=ach?schoolLabel($('achievement-scope').value)+' · '+fmt(ach.perfiles)+' alumnos autorizados.':note;
+ if(!school||!ach){
+   for(const id of ['school-kpis','school-eval','school-levels','achievement-list','achievement-kpis'])empty(id,note);
+   $('school-eval-note').textContent='';$('student-note').textContent=note;
+   tableEmpty('school-compare',12,note);tableEmpty('student-table',13,note);tableEmpty('achievement-compare',6,note);return;
+ }
+ const t=school.totales,e=school.evaluacion;
+ kpis('school-kpis',[['Alumnos autorizados',fmt(school.perfiles)],['Con progreso',fmt(school.con_progreso)],['Partidas',fmt(t.intentos)],['Victorias',fmt(t.victorias)],['Derrotas',fmt(t.derrotas)],['Aciertos',fmt(t.aciertos)],['Errores',fmt(t.errores)],['% de aciertos',accuracy(t)],['Estrellas',fmt(school.estrellas)],['Puntos acumulados',fmt(school.puntos_progreso)],['Tiempo medio',t.intentos?time(t.segundos/t.intentos):'—'],['Logros',fmt(school.logros.obtenidos)]]);
+ kpis('school-eval',[['Pares completos',e.estado==='listo'?fmt(e.n):null],['Inicial',evalVal(e,'inicial')],['Final',evalVal(e,'final')],['Cambio',evalVal(e,'cambio_pp')]]);
+ $('school-eval-note').textContent=e.estado==='reservado'?'Desglose reservado: hay segmentos con menos de cinco pares válidos.':e.estado!=='listo'?'Instrumento pendiente de configuración.':e.oficial?'Cohorte oficial declarada.':'Modo de prueba; no usar como evidencia oficial.';
+ bars('school-levels',school.niveles_completados.map((v,i)=>[i===9?'Desafío extra':'Nivel '+(i+1),v]));
+ $('school-compare').replaceChildren(...schoolOptions.map(([k,l])=>{const g=schoolGroup(ed,k),x=g.totales,v=g.evaluacion;return schoolRow([l,fmt(g.perfiles),fmt(x.intentos),fmt(x.aciertos),fmt(x.errores),accuracy(x),fmt(g.estrellas),fmt(g.logros.obtenidos),v.estado==='listo'?fmt(v.n):'—',evalVal(v,'inicial'),evalVal(v,'final'),evalVal(v,'cambio_pp')],k==='general'||k.startsWith('s:')?'section-row':'')}));
+ const students=ed.alumnos.filter(r=>studentInScope(r,$('student-scope').value));
+ $('student-note').textContent=schoolLabel($('student-scope').value)+' · '+fmt(students.length)+' alumnos.';
+ if(!students.length)tableEmpty('student-table',13,'No hay alumnos en esta selección.');
+ else $('student-table').replaceChildren(...students.map(r=>{
+   const x=r.totales,td=node('td','student-badges'),details=node('details'),summary=node('summary','',r.logros.length+'/10 · Ver logros'),list=node('ul');
+   for(const n of r.logros)list.append(node('li','',ed.titulos_logros[n-1]));
+   if(!r.logros.length)list.append(node('li','','Sin logros desbloqueados'));
+   details.append(summary,list);td.append(details);
+   return schoolRow([r.codigo,r.grado==='Sin especificar'?r.grado:r.grado+'°',fmt(x.intentos),fmt(x.victorias),fmt(x.derrotas),fmt(x.aciertos),fmt(x.errores),accuracy(x),x.intentos?time(x.segundos/x.intentos):'—',fmt(r.puntos_progreso),fmt(r.estrellas),fmt(r.niveles_completados)+'/10',td])
+ }));
+ const a=ach.logros;
+ kpis('achievement-kpis',[['Logros desbloqueados',fmt(a.obtenidos),fmt(ach.perfiles*10)+' posibles'],['Alumnos con algún logro',fmt(a.con_logros)],['Promedio por alumno',average(a.obtenidos,ach.perfiles)+'/10'],['Aventura completa (10/10)',fmt(a.completos)]]);
+ $('achievement-list').replaceChildren(...ed.titulos_logros.map((title,i)=>{
+  const card=node('article','achievement-card'),heading=node('div','achievement-title'),track=node('div','track'),fill=node('div','fill gold'),n=a.por_logro[i],pct=ach.perfiles?Math.round(n/ach.perfiles*100):0;
+  heading.append(node('span','achievement-star','★'),node('span','',title));fill.style.width=pct+'%';track.append(fill);
+  card.append(heading,node('strong','',fmt(n)+' / '+fmt(ach.perfiles)+' alumnos'),track,node('small','muted',ach.perfiles?pct+'% desbloqueado':'Sin alumnos'));return card;
+ }));
+ $('achievement-compare').replaceChildren(...schoolOptions.map(([k,l])=>{const g=schoolGroup(ed,k),x=g.logros;return schoolRow([l,fmt(g.perfiles),fmt(x.con_logros),fmt(x.obtenidos),average(x.obtenidos,g.perfiles),fmt(x.completos)],k==='general'||k.startsWith('s:')?'section-row':'')}));
+}
+function appendSchoolCSV(rows,ed){
+ if(!ed)return;
+ for(const [k,label] of schoolOptions){
+  const g=schoolGroup(ed,k),prefix='Escolar / '+label;
+  for(const name of ['perfiles','jugadores','con_progreso','estrellas','puntos_progreso'])rows.push([prefix,name,g[name],'']);
+  for(const [name,v] of Object.entries(g.totales))rows.push([prefix,name,v,'']);
+  for(const [name,v] of Object.entries(g.logros))if(name!=='por_logro')rows.push([prefix,'Logros / '+name,v,'']);
+  g.logros.por_logro.forEach((n,i)=>rows.push([prefix,ed.titulos_logros[i],n,'Alumnos con logro']));
+  g.niveles_completados.forEach((n,i)=>rows.push([prefix,'Reto '+(i+1),n,'Alumnos que completaron']));
+  const e=g.evaluacion;if(e.estado==='listo')for(const name of ['n','inicial','final','cambio_pp'])rows.push([prefix,'Evaluación / '+name,e[name],'Solo pares válidos']);
+ }
+ // No exportar filas individuales: el CSV permanece agregado y no incluye códigos NK.
+}
