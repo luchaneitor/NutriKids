@@ -6,6 +6,7 @@ Sin dependencias de terceros.
 import argparse, collections, datetime, json, os, random, subprocess, urllib.request, urllib.parse, urllib.error, sys
 
 from evaluaciones import FIELDS as EVAL_FIELDS, aggregate_evaluations
+from web_analytics import report as web_report
 
 PROJECT = 'nutrikids-e03b8'
 ROOT = f'https://firestore.googleapis.com/v1/projects/{PROJECT}/databases/(default)/documents'
@@ -202,6 +203,7 @@ def main():
     eval_config=next((fields(d) for d in configs if docid(d)=='evaluacion_v1'),{})
     payload=aggregate(profiles,devices,matches,feedback,approved,eval_config)
     payload['origen']='automatico' if AUTO else 'manual'
+    payload['analitica_web']=web_report(db.token)
     if not (args.revisar_sugerencias or args.limpiar_resumenes): payload.pop('comentarios_revisados',None)
     print('Protección de privacidad: los mensajes sin revisión no se copian. El panel recibe únicamente estadísticas y síntesis revisadas.')
     db.set('panel_estadisticas/actual',payload)
@@ -215,3 +217,4 @@ if __name__=='__main__':
         print('La actualización automática alcanzó el límite preventivo de lecturas. Se conserva la última instantánea completa. Genera un reporte manual o revisa la frecuencia.',file=sys.stderr);sys.exit(1)
     except (RuntimeError, OSError, subprocess.CalledProcessError) as e:
         print('No se pudo obtener acceso de Google Cloud. Verifica la configuración de identidad federada o tu sesión de Cloud Shell.',file=sys.stderr);sys.exit(1)
+

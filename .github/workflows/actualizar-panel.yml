@@ -33,7 +33,7 @@ jobs:
           service_account: nk-panel-sync@nutrikids-e03b8.iam.gserviceaccount.com
           token_format: access_token
           access_token_lifetime: 900s
-          access_token_scopes: https://www.googleapis.com/auth/datastore
+          access_token_scopes: https://www.googleapis.com/auth/datastore,https://www.googleapis.com/auth/analytics.readonly
           create_credentials_file: false
           export_environment_variables: false
       - name: Generar instantánea privada
@@ -41,3 +41,4 @@ jobs:
           NUTRIKIDS_ACCESS_TOKEN: ${{ steps.auth.outputs.access_token }}
           PYTHONUNBUFFERED: '1'
         run: python3 tools/actualizar_panel.py
+

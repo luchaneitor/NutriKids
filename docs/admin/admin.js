@@ -9,7 +9,7 @@ const fmt=v=>nf.format(Number.isFinite(v)?v:0);
 const value=v=>Number.isFinite(v)?v:0;
 let session=null, payload=null, loading=false, generation=0, expiryTimer;
 let googleClient=null, signInPending=false, googleLoadFailed=false;
-const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas',evaluacion:'Evaluación del aprendizaje',aprendizaje:'Aprendizaje por grado',alumnos:'Alumnos anónimos',logros:'Logros e insignias'};
+const names={inicio:'Resumen general',perfiles:'Perfiles y preferencias',niveles:'Progreso y resultados',feedback:'Buzón y despedidas',evaluacion:'Evaluación del aprendizaje',aprendizaje:'Aprendizaje por grado',alumnos:'Alumnos anónimos',logros:'Logros e insignias',web:'Visitas y descargas'};
 const worlds=['Huerto de aventuras','Campos de cereales','Granja de Sandy'];
 const reasons={dificultad:'Retos muy difíciles',errores:'Fallas de la app',interes:'Más juegos y actividades',tiempo:'Falta de tiempo',privacidad:'Privacidad',otro:'Otro motivo'};
 const node=(tag,cls,txt)=>{let el=document.createElement(tag);if(cls)el.className=cls;if(txt!==undefined)el.textContent=txt;return el};
@@ -34,11 +34,11 @@ function loginButtons(busy=false){
  $('google-label').textContent=busy?'Verificando…':googleClient?'Continuar con Google':googleLoadFailed?'Google no disponible':'Cargando acceso con Google…';
 }
 function logout(message=''){
- const g=++generation;clearTimeout(expiryTimer);session=null;payload=null;loading=false;
+ const g=++generation;clearTimeout(expiryTimer);session=null;payload=null;loading=false;releaseMetrics=null;releaseAttempt=0;releaseLoading=false;
  $('app').hidden=true;$('access').hidden=false;$('password').value='';$('login-error').textContent=message;
  loginButtons(!!googleClient);
  if(googleClient)googleClient.googleLogout().catch(()=>{}).finally(()=>{if(g===generation)loginButtons(false)});
- for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments','eval-kpis','eval-bars','eval-change','eval-groups','eval-items','eval-ages','eval-grades','eval-note',...schoolIds]) $(id).replaceChildren();
+ for(const id of ['kpis','world-bars','result-donut','activity','profile-kpis','ages','grades','categories','levels','win-bars','progress-kpis','feedback-kpis','reasons','comments','eval-kpis','eval-bars','eval-change','eval-groups','eval-items','eval-ages','eval-grades','eval-note',...schoolIds,...webIds]) $(id).replaceChildren();
 }
 $('logout').addEventListener('click',()=>logout());
 $('toggle-password').addEventListener('click',()=>{
@@ -82,6 +82,7 @@ import('./google-auth.js?v=2').then(m=>{googleClient=m;if(!signInPending)loginBu
  .catch(()=>{googleLoadFailed=true;if(!signInPending)loginButtons(false)});
 async function refresh(){
  if(!session||loading)return;
+ refreshRelease();
  const g=generation,token=session.token;loading=true;$('refresh').disabled=true;$('export').disabled=true;
  setStatus('Consultando la instantánea de Firebase…','pending');
  try{
@@ -154,7 +155,7 @@ function appendEvaluationCSV(rows,e){
  for(const [section,key] of [['Grupo','grupos'],['Pregunta','preguntas'],['Edad','edades'],['Grado','grados']])for(const r of e[key]||[])for(const k of ['n','inicial','final','cambio_pp'])rows.push(['Evaluación / '+section,r.tema+' / '+k,r[k],'']);
 }
 function render(){
- renderEvaluation();renderSchool();
+ renderEvaluation();renderSchool();renderWeb();
  const d=payload,t=d?.totales||{};
  kpis('kpis',[
  ['Perfiles autorizados',d?fmt(d.perfiles_autorizados):null,'Consentimiento declarado','◎'],
@@ -182,6 +183,8 @@ $('export').addEventListener('click',()=>{
  for(const [n,items] of [['Edad',d.edad],['Grado',d.grado],['Categoría',d.categorias],['Buzón',d.sugerencias],['Despedidas',d.motivos]])for(const [k,v] of Object.entries(items||{}))rows.push([n,k,v,'']);
  for(const n of d.niveles)for(const k of ['intentos','victorias','derrotas','aciertos','errores','segundos','puntos','jugadores','completaron'])rows.push(['Nivel '+n.nivel,k,n[k],'Mundo '+n.mundo]);
  appendEvaluationCSV(rows,d.evaluacion);appendSchoolCSV(rows,schoolData());
+ if(d.analitica_web?.estado==='listo')for(const k of ['visitantes','visitas','vistas','clics_apk','visitantes_clic'])rows.push(['Analítica web · 30 días',k,d.analitica_web[k],'Medición voluntaria']);
+ if(releaseMetrics)rows.push(['GitHub Releases','Descargas APK',releaseMetrics.downloads,releaseMetrics.version+' · acumulado']);
  const url=URL.createObjectURL(new Blob(['\ufeff'+rows.map(r=>r.map(csvCell).join(',')).join('\r\n')],{type:'text/csv;charset=utf-8'}));const a=node('a');a.href=url;a.download='NutriKids_estadisticas.csv';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);
 });
 const schoolOptions=[['general','Todos los grados'],['s:1-2','Sección · 1° y 2°'],['g:1','1° de primaria'],['g:2','2° de primaria'],['s:3-4','Sección · 3° y 4°'],['g:3','3° de primaria'],['g:4','4° de primaria'],['s:5-6','Sección · 5° y 6°'],['g:5','5° de primaria'],['g:6','6° de primaria'],['g:Sin especificar','Grado sin especificar']];
@@ -246,4 +249,32 @@ function appendSchoolCSV(rows,ed){
   const e=g.evaluacion;if(e.estado==='listo')for(const name of ['n','inicial','final','cambio_pp'])rows.push([prefix,'Evaluación / '+name,e[name],'Solo pares válidos']);
  }
  // No exportar filas individuales: el CSV permanece agregado y no incluye códigos NK.
+}
+
+
+const webIds=['web-kpis','web-note','apk-kpis','apk-note'];
+let releaseMetrics=null,releaseAttempt=0,releaseLoading=false;
+async function refreshRelease(){
+ if(!session||releaseLoading)return;
+ if(Date.now()-releaseAttempt<60000)return;
+ const gen=generation;releaseAttempt=Date.now();releaseLoading=true;
+ try{
+  const res=await fetch('https://api.github.com/repos/luchaneitor/NutriKids/releases/latest',{headers:{Accept:'application/vnd.github+json'},cache:'no-store'});
+  if(!res.ok)throw Error('release');
+  const d=await res.json();
+  const apks=(d.assets||[]).filter(a=>typeof a.name==='string'&&/\.apk$/i.test(a.name)&&Number.isInteger(a.download_count)&&a.download_count>=0);
+  if(!apks.length)throw Error('no apk');
+  if(gen!==generation)return;
+  releaseMetrics={version:d.tag_name,downloads:apks.reduce((sum,a)=>sum+a.download_count,0),files:apks.length};
+ }catch(e){if(gen===generation)releaseMetrics=null}
+ finally{if(gen===generation){releaseLoading=false;renderWeb()}}
+}
+function renderWeb(){
+ const w=payload?.analitica_web,ready=w?.estado==='listo';
+ $('web-note').textContent=ready?'Medición voluntaria · informe de 30 días.':w?.estado==='no_disponible'?'Google Analytics no respondió. Comprueba permisos de lectura y la API.':'Medición de visitas pendiente de conectar con Google Analytics.';
+ const n=k=>ready?fmt(w[k]):null;
+ kpis('web-kpis',[['Visitantes medidos',n('visitantes'),'Usuarios distintos'],['Visitas',n('visitas'),'Sesiones'],['Vistas de página',n('vistas')],['Clics en Descargar APK',n('clics_apk')],['Visitantes que pulsaron',n('visitantes_clic')],['Tasa de visitantes que pulsaron',ready&&w.visitantes>0?fmt(Math.round(w.visitantes_clic/w.visitantes*1000)/10)+'%':null,'Entre visitantes medidos']]);
+ const r=releaseMetrics;
+ $('apk-note').textContent=r?'Versión '+r.version+' · contador acumulado de GitHub Releases':releaseLoading?'Consultando GitHub Releases…':'Descargas de GitHub no disponibles en este momento.';
+ kpis('apk-kpis',[['Descargas del APK',r?fmt(r.downloads):null,'Total de la versión oficial'],['Archivos APK',r?fmt(r.files):null]]);
 }
